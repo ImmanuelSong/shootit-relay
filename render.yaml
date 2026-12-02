@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: shootit-relay
+    runtime: python
+    plan: free
+    buildCommand: echo no dependencies
+    startCommand: python relay.py
