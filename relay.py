@@ -43,7 +43,13 @@ async def copy(r, w):
     except (OSError, EOFError, ValueError):
         pass
     finally:
-        w.close()
+        bye(w)
+
+
+def bye(w):   # a close message, not just a dropped line: Render's proxy doesn't pass a bare hang-up along
+    if not w.is_closing():
+        w.write(frame(b'', 8))
+    w.close()
 
 
 async def keepalive(w):   # a ping now and then so proxies don't drop a quiet lobby
@@ -111,7 +117,9 @@ async def handle(r, w):
     finally:
         if ka:
             ka.cancel()
-        w.close()
+            bye(w)
+        else:
+            w.close()
 
 
 async def main(port):
