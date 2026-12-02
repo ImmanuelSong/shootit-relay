@@ -80,7 +80,7 @@ async def handle(r, w):
             room = rooms[code] = {'w': w, 'n': 0, 'gids': set()}
             ka = upgrade(w, key, f'X-Room: {code}\r\n')
             try:
-                while (await read(r))[0] != 8:
+                while (await read(r))[0] in (9, 10):   # pings/pongs; the host's only real message here is goodbye
                     pass
             finally:   # lobby closed (match started or host left): no more joins
                 del rooms[code]
