@@ -4,7 +4,7 @@ Self-check: `python3 shootit.pyw --test`.
 """
 import base64, json, math, os, random, re, socket, ssl, subprocess, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = 14                # bump on every published change; players auto-update to the highest
+VERSION = 15                # bump on every published change; players auto-update to the highest
 RELAY = 'wss://shootit-relay.onrender.com'   # relay.py on Render: players meet there by room code
 UPDATE_URL = 'https://gist.githubusercontent.com/ImmanuelSong/3dff5f6e2939fc141610388bbc7af972/raw/shootit.pyw'
 CACHE = os.path.join(os.path.expanduser('~'), '.shootit', 'shootit.pyw')   # the downloaded newer version
@@ -147,7 +147,7 @@ def newest_code():
 
 class World:
     def __init__(self, W, H, map_name, rng=random):
-        self.W, self.H = W, H
+        self.W, self.H, self.name = W, H, map_name
         fn = MAPS[map_name]
         p = [rng.uniform(0, 6.3) for _ in range(2)]
         self.ground, self.floor = [], []   # per column: surface y, and the earth's bottom y (H = all the way down)
@@ -624,7 +624,8 @@ class Game:
     def menu(self):
         self.close_net()
         self.state = 'menu'
-        self.new_game(random.getrandbits(31), self.map_name(), self.SW - PANEL_W, self.SH,
+        m = self.pick('Map')   # 'Random' shows Hills until you press Enter
+        self.new_game(random.getrandbits(31), m if m in MAPS else 'Hills', self.SW - PANEL_W, self.SH,
                       [self.menu_kind(), random.choice(PLAYABLE)], None, 0)
 
     def menu_kind(self):   # 'Random' shows a Rook until you press Enter
@@ -743,7 +744,11 @@ class Game:
             pass
         if mode == 'vs AI':
             self.kind = roll(self.kind)
-            self.preview(self.kind)
+            if self.pick('Map') == 'Random':
+                self.new_game(random.getrandbits(31), self.map_name(), self.world.W, self.world.H,
+                              [self.kind, self.tanks[1].kind], None, 0)
+            else:
+                self.preview(self.kind)
             return self.begin_turn()
         try:
             if mode == 'Host':
@@ -1541,6 +1546,14 @@ def net_selftest(teams):
         g.setup(*size)
     host, g1, g2 = games
     host.name, g1.name, g2.name = 'Ann', 'Bo', ''   # P3 leaves it empty: shows as P3
+    host.opt['Map'], seen = MAP_OPTS.index('Random'), set()   # vs AI: the menu hides the map, Enter rolls it
+    for _ in range(20):
+        host.menu()
+        assert host.world.name == 'Hills'
+        host.start()
+        seen.add(host.world.name)
+    assert len(seen) > 1, seen
+    host.menu()
     host.opt['Mode'], host.opt['Teams'], host.opt['Map'] = 1, int(teams), MAP_OPTS.index('Random')   # every guest must get the host's roll
     host.start()
     g1.opt['Mode'], g1.addr = 2, 'QQQQ' if host.listener.code != 'QQQQ' else 'ZZZZ'
