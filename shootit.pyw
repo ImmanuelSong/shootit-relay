@@ -4,7 +4,7 @@ Self-check: `python3 shootit.pyw --test`.
 """
 import base64, json, math, os, random, re, socket, ssl, subprocess, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = 13                # bump on every published change; players auto-update to the highest
+VERSION = 14                # bump on every published change; players auto-update to the highest
 RELAY = 'wss://shootit-relay.onrender.com'   # relay.py on Render: players meet there by room code
 UPDATE_URL = 'https://gist.githubusercontent.com/ImmanuelSong/3dff5f6e2939fc141610388bbc7af972/raw/shootit.pyw'
 CACHE = os.path.join(os.path.expanduser('~'), '.shootit', 'shootit.pyw')   # the downloaded newer version
@@ -51,6 +51,7 @@ MAPS = {
     'Ledges':     lambda t, p: None if t * 7 % 1 > .78 else (
         .5 + .7 * abs(math.sin(math.floor(t * 7) * 1.7 + p[0])), .38 + .7 * abs(math.sin(math.floor(t * 7) * 1.7 + p[0]))),
 }
+MAP_OPTS = list(MAPS) + ['Random']
 # name: (hp, damage, blast radius, move speed, fuel)
 TANKS = {
     'Rook':     (100, 38, 40, 1.0, 120),
@@ -596,7 +597,11 @@ class Game:
 
     # ---- state ----
     def pick(self, name):
-        return {'Mode': MODES, 'Map': list(MAPS), 'Tank': TANK_OPTS, 'AI': list(LEVELS), 'Teams': TEAMS}[name][self.opt[name]]
+        return {'Mode': MODES, 'Map': MAP_OPTS, 'Tank': TANK_OPTS, 'AI': list(LEVELS), 'Teams': TEAMS}[name][self.opt[name]]
+
+    def map_name(self):
+        m = self.pick('Map')
+        return random.choice(list(MAPS)) if m == 'Random' else m
 
     def rows(self):
         mode = self.pick('Mode')
@@ -619,7 +624,7 @@ class Game:
     def menu(self):
         self.close_net()
         self.state = 'menu'
-        self.new_game(random.getrandbits(31), self.pick('Map'), self.SW - PANEL_W, self.SH,
+        self.new_game(random.getrandbits(31), self.map_name(), self.SW - PANEL_W, self.SH,
                       [self.menu_kind(), random.choice(PLAYABLE)], None, 0)
 
     def menu_kind(self):   # 'Random' shows a Rook until you press Enter
@@ -769,13 +774,13 @@ class Game:
         self.msg = ''
         self.listener.close()
         self.listener = None
-        seed, W, H = random.getrandbits(31), self.SW - PANEL_W, self.SH
+        seed, W, H, map_name = random.getrandbits(31), self.SW - PANEL_W, self.SH, self.map_name()
         kinds = [roll(k) for k in [self.kind] + [l.kind for l in self.links]]
         names = [self.name] + [l.name for l in self.links]
         for i, l in enumerate(self.links):
-            self.send(l, t='start', seed=seed, map=self.pick('Map'), W=W, H=H, kinds=kinds, teams=teams, me=i + 1, names=names)
+            self.send(l, t='start', seed=seed, map=map_name, W=W, H=H, kinds=kinds, teams=teams, me=i + 1, names=names)
         self.sent = None
-        self.new_game(seed, self.pick('Map'), W, H, kinds, teams, 0, names)
+        self.new_game(seed, map_name, W, H, kinds, teams, 0, names)
         self.begin_turn()
 
     # ---- network: host in the middle, guests talk only to the host, host relays ----
@@ -964,7 +969,7 @@ class Game:
             if k in ('Up', 'Down'):
                 self.row = (self.row + (1 if k == 'Down' else -1)) % len(rows)
             elif k in ('Left', 'Right') and name not in ('Code', 'Name'):
-                n = len({'Mode': MODES, 'Map': MAPS, 'Tank': TANK_OPTS, 'AI': LEVELS}[name])
+                n = len({'Mode': MODES, 'Map': MAP_OPTS, 'Tank': TANK_OPTS, 'AI': LEVELS}[name])
                 self.opt[name] = (self.opt[name] + (1 if k == 'Right' else -1)) % n
                 if name == 'Map':
                     self.menu()
@@ -1536,7 +1541,7 @@ def net_selftest(teams):
         g.setup(*size)
     host, g1, g2 = games
     host.name, g1.name, g2.name = 'Ann', 'Bo', ''   # P3 leaves it empty: shows as P3
-    host.opt['Mode'], host.opt['Teams'] = 1, int(teams)
+    host.opt['Mode'], host.opt['Teams'], host.opt['Map'] = 1, int(teams), MAP_OPTS.index('Random')   # every guest must get the host's roll
     host.start()
     g1.opt['Mode'], g1.addr = 2, 'QQQQ' if host.listener.code != 'QQQQ' else 'ZZZZ'
     g1.start()
