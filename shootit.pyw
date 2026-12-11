@@ -4,7 +4,7 @@ Self-check: `python3 shootit.pyw --test`.
 """
 import base64, json, math, os, random, re, socket, ssl, subprocess, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = 15                # bump on every published change; players auto-update to the highest
+VERSION = 16                # bump on every published change; players auto-update to the highest
 RELAY = 'wss://shootit-relay.onrender.com'   # relay.py on Render: players meet there by room code
 UPDATE_URL = 'https://gist.githubusercontent.com/ImmanuelSong/3dff5f6e2939fc141610388bbc7af972/raw/shootit.pyw'
 CACHE = os.path.join(os.path.expanduser('~'), '.shootit', 'shootit.pyw')   # the downloaded newer version
@@ -71,15 +71,14 @@ SUPER_CHANCE = 0.20
 def roll(kind):   # 'Random' stays secret until the battle starts
     return ('Super' if random.random() < SUPER_CHANCE else random.choice(PLAYABLE)) if kind == 'Random' else kind
 SPECIAL = {'Skylance': 'beam', 'Hydra': 'split', 'Mole': 'dig', 'Super': 'homing'}
-SPECIAL_TEXT = {'beam': 'beacon calls an orbital beam', 'split': 'splits in 3 at the top', 'dig': 'drills through ground',
+SPECIAL_TEXT = {'beam': 'beacon calls an orbital beam', 'split': 'splits in 6 at the top', 'dig': 'drills through ground',
                 'homing': 'missile homes in on nearby enemies'}
 ANGLES = {'Rook': (10, 80), 'Bulwark': (15, 60), 'Needle': (0, 45), 'Mortar': (40, 90),   # barrel range, degrees
           'Skylance': (20, 85), 'Hydra': (25, 75), 'Mole': (0, 60), 'Super': (0, 90)}
 HOMING_R, HOMING_TURN = 180, 0.12   # px; how hard it turns toward the nearest enemy within HOMING_R
 DROP_EVERY, MAX_CRATES, PLANE_S = 3, 3, 3.0   # supply plane: every 3rd turn, at most 3 crates lying around, 3 s to cross
-ITEMS = {'HP': '+35 HP', 'FUEL': 'fuel refilled', 'SHIELD': 'absorbs the next 40 damage',
+ITEMS = {'HP': '+35 HP', 'FUEL': 'fuel refilled', 'SHIELD': 'blocks the next hit',
          '2X': 'next shot: double damage', 'AIM': 'next shot: homing'}
-SHIELD_HP = 40
 # name: (size, turret pivot dx/dy, barrel length, barrel width) - size also scales the hitbox
 LOOKS = {
     'Rook':     (1.0, 0, 12, 20, 4),
@@ -94,6 +93,19 @@ LOOKS = {
 # name: (how much wind the AI accounts for, angle error sigma, power error sigma)
 LEVELS = {'Easy': (0.0, 4, 5), 'Medium': (0.6, 2, 2.5), 'Hard': (1.0, 0.7, 1.0), 'Extreme': (1.0, 0, 0.25)}
 TEAMS = ['FFA', '2v2']
+# shell look: (wind factor - light shells drift more, heavy ones less; radius for a round shell, or a polygon
+# pointing along its flight, +x = forward)
+MISSILES = {
+    'Rook':     (1.0, 4),
+    'Bulwark':  (0.45, ((7, 0), (4, 5), (-6, 5), (-6, -5), (4, -5))),          # stubby heavy slug
+    'Needle':   (1.7, ((9, 0), (-7, 2), (-9, 4), (-8, 0), (-9, -4), (-7, -2))),  # thin finned dart
+    'Mortar':   (0.6, 7),                                                        # fat round bomb
+    'Skylance': (1.3, ((6, 0), (0, 4), (-6, 0), (0, -4))),                      # beacon diamond
+    'Hydra':    (1.15, ((5, 3), (-5, 3), (-7, 0), (-5, -3), (5, -3), (7, 0))),  # cluster pod
+    'Mole':     (0.8, ((8, 0), (-4, 5), (-4, -5))),                             # drill bit
+    'Super':    (0.6, ((9, 0), (5, 3), (-5, 3), (-8, 6), (-8, -6), (-5, -3), (5, -3))),   # finned missile
+    'frag':     (1.4, 2.5),                                                      # a Hydra split
+}
 
 
 def mac_screen_room():
@@ -236,7 +248,7 @@ def step(s, w, wind, tanks):
 
 
 def simulate(w, tank, angle, power, wind, tanks):
-    s = launch(w, tank, angle, power)
+    s, wind = launch(w, tank, angle, power), wind * MISSILES[tank.kind][0]
     for _ in range(3000):
         r = step(s, w, wind, tanks)
         if r:
@@ -245,11 +257,12 @@ def simulate(w, tank, angle, power, wind, tanks):
 
 
 def hurt(t, n):
-    """Damage goes into the shield first. Returns what got through to HP."""
-    soak = min(t.shield, n)
-    t.shield -= soak
-    t.hp = max(0, t.hp - (n - soak))
-    return n - soak
+    """A shield blocks one whole hit, however small. Returns what got through to HP, None if the shield took it."""
+    if n and t.shield:
+        t.shield = 0
+        return None
+    t.hp = max(0, t.hp - n)
+    return n
 
 
 def explode(w, cx, cy, r, tanks, dmg):
@@ -283,7 +296,7 @@ def beam_strike(w, x, hw, tanks, dmg):
 
 def make_shell(tank, s):
     kind = SPECIAL.get(tank.kind, 'shell')
-    return {'s': s, 'kind': kind, 'dmg': tank.dmg * (2 if tank.boost == '2X' else 1), 'blast': tank.blast, 'dig': 0,
+    return {'s': s, 'kind': kind, 'look': tank.kind, 'dmg': tank.dmg * (2 if tank.boost == '2X' else 1), 'blast': tank.blast, 'dig': 0,
             'team': tank.team, 'homing': kind == 'homing' or tank.boost == 'AIM'}
 
 
@@ -327,12 +340,12 @@ def advance(w, shells, beams, tanks):
             continue
         if sh['homing']:
             steer(s, tanks, sh['team'])
-        r = step(s, w, w.wind, tanks)
-        if not r and sh['kind'] == 'split' and s[3] >= 0:   # Hydra: three smaller shells at the top of the arc
+        r = step(s, w, w.wind * MISSILES[sh['look']][0], tanks)
+        if not r and sh['kind'] == 'split' and s[3] >= 0:   # Hydra: six small shells at the top of the arc
             shells.remove(sh)
-            for f in (.82, 1, 1.18):
-                shells.append({**sh, 's': [s[0], s[1], s[2] * f, s[3]], 'kind': 'shell',
-                               'dmg': round(sh['dmg'] * .6), 'blast': sh['blast'] * .7})
+            for f in (.75, .85, .95, 1.05, 1.15, 1.25):
+                shells.append({**sh, 's': [s[0], s[1], s[2] * f, s[3]], 'kind': 'shell', 'look': 'frag',
+                               'dmg': round(sh['dmg'] * .35), 'blast': sh['blast'] * .55})
             continue
         if not r:
             continue
@@ -718,7 +731,7 @@ class Game:
         elif item == 'FUEL':
             t.fuel = t.fuel_max
         elif item == 'SHIELD':
-            t.shield = SHIELD_HP
+            t.shield = 1
         else:
             t.boost = item
         self.fx.append([t.x, t.y - 70, 0, 0, c['item'] + '!'])
@@ -1028,7 +1041,7 @@ class Game:
         ox, oy = t.x, t.y
         t.x = nx
         t.settle(self.world)
-        if oy - t.y > 2.5 * t.speed:   # too steep to climb
+        if oy - t.y > 2.5 * t.speed + 8 * t.size:   # too steep to climb; the 8*size lets it roll over a crater lip or pebble
             t.x = ox
             t.settle(self.world)
         else:
@@ -1056,7 +1069,9 @@ class Game:
                 if kind == 'boom':
                     self.fx.append([x, y, r, 0, None])
                 for tk, n in hits:
-                    if n:
+                    if n is None:
+                        self.fx.append([tk.x, tk.y - 50, 0, 0, 'BLOCKED!'])
+                    elif n:
                         self.fx.append([tk.x, tk.y - 50, 0, 0, f'-{n}'])
                     if tk.fell == 'new':
                         tk.fell = True
@@ -1306,7 +1321,14 @@ class Game:
             if y < 0:
                 self.shape('polygon', x, 2, x - 6, 12, x + 6, 12)
             else:
-                self.shape('oval', x - 4, y - 4, x + 4, y + 4)
+                look = MISSILES[sh['look']][1]
+                if isinstance(look, tuple):
+                    vx, vy = sh['s'][2], sh['s'][3]
+                    n = math.hypot(vx, vy) or 1
+                    c, si = vx / n, vy / n
+                    self.shape('polygon', *(v for u, q in look for v in (x + u * c - q * si, y + u * si + q * c)))
+                else:
+                    self.shape('oval', x - look, y - look, x + look, y + look)
         for x, y, r, f, text in self.fx:
             if text:
                 self.text(x, y - f, text, 14)
@@ -1404,7 +1426,7 @@ class Game:
         txt(16, 98, 'FUEL', 9)
         self.bar(X + 80, Y + 93, 100 * me.fuel / me.fuel_max)
         txt(16, 124, scores, 9 if len(self.tanks) > 2 else 10)
-        extra = ([ITEMS[me.boost]] if me.boost else []) + ([f'shield {me.shield}'] if me.shield else [])
+        extra = ([ITEMS[me.boost]] if me.boost else []) + (['shield up'] if me.shield else [])
         txt(16, 146, ' | '.join(extra), 8)
         txt(16, 168, 'Arrows/SPACE play  Enter chat' if self.online() else 'Arrows aim/move, hold SPACE', 8)
 
@@ -1490,7 +1512,7 @@ def specials_selftest():
             if not shells and not beams:
                 return w, booms
         raise AssertionError(kind + ' never finished')
-    assert len(fire('Hydra')[1]) == 3, 'Hydra should split into three explosions'
+    assert len(fire('Hydra')[1]) == 6, 'Hydra should split into six explosions'
     w, booms = fire('Rook')
     rook_depth = max(w.ground) - 800
     w, booms = fire('Mole')
@@ -1520,8 +1542,25 @@ def specials_selftest():
     assert homing_hits(60), 'homing should turn a near miss into a hit'
     assert not homing_hits(400), 'homing must not reach across the map'
     me = Tank('Rook', 200, 1)
-    me.shield = SHIELD_HP
-    assert (hurt(me, 30), hurt(me, 30), me.shield, me.hp) == (0, 20, 0, me.hp_max - 20), 'shield soaks 40 first'
+    me.shield = 1
+    assert (hurt(me, 0), hurt(me, 1), hurt(me, 30), me.shield, me.hp) == (0, None, 30, 0, me.hp_max - 30), 'shield blocks one hit'
+    w = World(1600, 1000, 'Hills')
+    w.ground = [800.0] * 1600
+    me.x, me.fuel, me.hp = 300, 999, me.hp_max
+    me.settle(w)
+    explode(w, 300, 800, 40, [], 0)   # stuck in a crater: must climb out over the lip
+    world = type('G', (), {'world': w})()
+    for _ in range(120):
+        Game.step_tank(world, me, 1)
+    assert me.x > 345, 'tank should drive out of its crater'
+    w.ground = [800.0] * 400 + [760.0] * 1200   # a 40 px wall still stops it
+    me.x = 370
+    me.settle(w)
+    for _ in range(60):
+        Game.step_tank(world, me, 1)
+    assert me.x < 400, 'a tall wall must stop the tank'
+    sw = [make_shell(Tank(k, 0, 1), [0, 0, 0, 0])['look'] for k in ('Needle', 'Bulwark')]
+    assert MISSILES[sw[0]][0] > MISSILES[sw[1]][0], 'a dart drifts more than a slug'
     me.boost = '2X'
     assert make_shell(me, [0, 0, 0, 0])['dmg'] == 2 * me.dmg
 
