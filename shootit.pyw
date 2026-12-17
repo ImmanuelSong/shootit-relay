@@ -4,7 +4,7 @@ Self-check: `python3 shootit.pyw --test`.
 """
 import base64, json, math, os, random, re, socket, ssl, subprocess, sys, threading, time, urllib.parse, urllib.request
 
-VERSION = 16                # bump on every published change; players auto-update to the highest
+VERSION = 17                # bump on every published change; players auto-update to the highest
 RELAY = 'wss://shootit-relay.onrender.com'   # relay.py on Render: players meet there by room code
 UPDATE_URL = 'https://gist.githubusercontent.com/ImmanuelSong/3dff5f6e2939fc141610388bbc7af972/raw/shootit.pyw'
 CACHE = os.path.join(os.path.expanduser('~'), '.shootit', 'shootit.pyw')   # the downloaded newer version
@@ -531,7 +531,7 @@ class Game:
         self.entry_win = self.cv.create_window(self.SW - PANEL_W, self.SH - PANEL_H - 2, anchor='sw', window=self.entry,
                                                width=PANEL_W, height=24, state='hidden')
         root.bind('<KeyPress>', self.press)
-        root.bind('<KeyRelease>', lambda e: self.keys.discard(e.keysym))
+        root.bind('<KeyRelease>', self.release)
         if WIN:
             self.win_chrome(root)
         else:   # Mac: the Dock icon already gives show/hide (Cmd+H) and quit (Cmd+Q)
@@ -658,8 +658,9 @@ class Game:
         self.world = World(W, H, map_name, rng)
         n = len(kinds)
         self.tanks = []
+        slots, gap = rng.sample(range(n), n), .84 / (n - 1)   # who stands where is random, but tanks never bunch up
         for i, kind in enumerate(kinds):
-            x = W * (.08 + .84 * i / (n - 1) + rng.uniform(-.03, .03))
+            x = W * max(.03, min(.97, .08 + gap * slots[i] + rng.uniform(-1, 1) * min(.1, gap / 3)))
             footing = lambda c: all(self.world.solid(c + d) for d in (-24, 0, 24))
             if not footing(x):   # floating maps: start on the nearest ground
                 x = min((c for c in range(30, W - 30, 3) if footing(c)), key=lambda c: abs(c - x), default=x)
@@ -1026,6 +1027,11 @@ class Game:
                 self.charging, self.power = True, 0
         elif self.state == 'over' and k == 'Return':
             self.menu()
+
+    def release(self, e):
+        self.keys.discard(e.keysym)
+        if e.keysym == 'space' and self.charging and self.state == 'aim' and not self.chatting:
+            self.fire(self.power)   # on the event itself, not next frame: a slow frame made the gauge overshoot
 
     def move(self, t, d):
         before = round(t.aim(t.angle))
